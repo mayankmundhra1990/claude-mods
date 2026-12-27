@@ -107,7 +107,11 @@ return sizePane(\"$(<$state)\", \"$sid\", $width)"
 $size_pane
 set c to findSession(\"$sid\")
 if c is missing value then return \"ERR no iTerm session $sid\"
-tell application \"iTerm2\" to tell (item 1 of c) to set v to (split vertically with profile \"Tracker Strip\" command \"$viewer\")
+try
+  tell application \"iTerm2\" to tell (item 1 of c) to set v to (split vertically with profile \"Tracker Strip\" command \"$viewer\")
+on error
+  tell application \"iTerm2\" to tell (item 1 of c) to set v to (split vertically with default profile command \"$viewer\")
+end try
 tell application \"iTerm2\" to set name of v to \"Tracker\"
 tell application \"iTerm2\" to set vid to id of v
 sizePane(vid, \"$sid\", $width)

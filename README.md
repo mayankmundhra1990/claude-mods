@@ -32,31 +32,33 @@ right edge hides a task for good, and **↶ undo** at the top brings it back.
 
 ## Install
 
+From a terminal:
 ```
-git clone https://github.com/<owner>/claude-mods ~/Claude/claude-mods
-claude plugin marketplace add ~/Claude/claude-mods
+claude plugin marketplace add mayankmundhra1990/claude-mods
 claude plugin install task-panel@mayank-mods
 ```
-In a session that is already running, type `/reload-plugins`. New sessions load it by
-themselves. Requirements: Claude Code 2.1.358 or newer; for the side strip, macOS +
-iTerm2 with Accessibility permission for iTerm (used to press the divider shortcut).
+or inside Claude Code: `/plugin install task-panel --marketplace mayankmundhra1990/claude-mods`
 
-Optional, recommended: add an iTerm Dynamic Profile so the strip is titled "Tracker"
-and never prompts on close — save this as
-`~/Library/Application Support/iTerm2/DynamicProfiles/tracker-strip.json`:
-```json
-{ "Profiles": [ { "Name": "Tracker Strip", "Guid": "7A3E0C2B-TRACKER-STRIP-0001",
-  "Dynamic Profile Parent Name": "Default", "Title Components": 1,
-  "Prompt Before Closing 2": 0, "Close Sessions On End": true } ] }
+Then, in any session that is already running, type `/reload-plugins`; new sessions load it
+by themselves. Requirements: Claude Code 2.1.358 or newer; for the side strip, macOS +
+iTerm2, with Accessibility permission for iTerm (it presses iTerm's divider shortcut).
+
+**Recommended:** add the iTerm profile that titles the strip "Tracker" and stops iTerm
+asking before it closes:
 ```
-(The script opens the strip with that profile; if it is missing, edit `sidebar.sh` back
-to `split vertically with default profile`.)
+curl -fsSL https://raw.githubusercontent.com/mayankmundhra1990/claude-mods/main/task-panel/bin/iterm-tracker-profile.json \
+  -o ~/Library/Application\ Support/iTerm2/DynamicProfiles/tracker-strip.json
+```
+(Without it the strip falls back to iTerm's default profile.)
 
 ## Controls
 
 - `/tracker` in a Claude window: hide / show its strip
 - ⌘⇧↩ in the Claude pane: peek (maximize the Claude pane), again to restore
-- In the strip: click or ↑↓/j k + Enter to expand; ✓ or `x` hides; ↶ undo or `u`; `q` closes
+- In the strip: click or ↑↓/j k + Enter to expand; the ✓ at a task's right edge (or `x`)
+  hides it; the ✓ at the right of the counts line (or `c`) clears every done task;
+  ↶ undo (or `u`) brings back the last thing hidden; `q` closes
+- A 2×2 legend at the bottom: ● for you · ● pending · ● underway · ● done
 
 ## Rule for every agent (put in `~/.claude/CLAUDE.md`)
 
