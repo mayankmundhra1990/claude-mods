@@ -1,0 +1,12 @@
+{
+  "Profiles": [
+    {
+      "Name": "Tracker Strip",
+      "Guid": "7A3E0C2B-TRACKER-STRIP-0001",
+      "Dynamic Profile Parent Name": "Default",
+      "Title Components": 1,
+      "Prompt Before Closing 2": 0,
+      "Close Sessions On End": true
+    }
+  ]
+}

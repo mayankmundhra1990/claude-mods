@@ -1,0 +1,11 @@
+{
+  "name": "mayank-mods",
+  "owner": { "name": "Mayank Mundhra" },
+  "plugins": [
+    {
+      "name": "task-panel",
+      "source": "./task-panel",
+      "description": "Per-session Tasks strip: red waiting on you, yellow waiting on the agent, blue in progress, green done"
+    }
+  ]
+}

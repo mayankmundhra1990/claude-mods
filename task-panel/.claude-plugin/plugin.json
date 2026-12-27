@@ -1,0 +1,6 @@
+{
+  "name": "task-panel",
+  "version": "0.1.0",
+  "description": "Per-session Tasks side panel: red waiting on you, yellow waiting on the agent, blue in progress, green done",
+  "types": "./types/index.d.ts"
+}
