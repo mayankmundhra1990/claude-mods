@@ -55,7 +55,11 @@ curl -fsSL https://raw.githubusercontent.com/mayankmundhra1990/claude-mods/main/
 
 - `/tracker` in a Claude window: hide / show its strip
 - ⌘⇧↩ in the Claude pane: peek (maximize the Claude pane), again to restore
-- In the strip: click a task to expand it; the ✓ at a task's right edge hides it (it
+- In the strip: click a task to expand it **and scroll the Claude pane back to where that
+  task was last updated** (the strip sends F12 to the Claude pane; the mod catches it and
+  scrolls, since Claude Code only scrolls on the person's own input). **Double-click** a
+  task to rename it (⏎ saves, esc cancels, an empty name restores the original; the agent
+  keeps using the original name). Names too long for the strip end in "…". The ✓ at a task's right edge hides it (it
   comes back if its agent reopens it); the ✓ at the right of the counts line clears every
   done task; ↶ undo brings back the last thing hidden. After any click the keyboard
   returns to the Claude pane, so typing never lands in the strip.
@@ -72,3 +76,21 @@ Add an item when the user asks for something; before ending every turn put each 
 its true state (a question or approval → red; nothing you stopped stays blue); names are
 1-2 words and are the key (reuse to update); track work the user would recognise, not
 every step; subagents don't track, the parent tracks for them.
+
+## Developing
+
+Live strips reload their code the moment a file changes, so edit a staging copy and let
+the gate promote it:
+
+```
+rm -rf /tmp/tp-stage && mkdir /tmp/tp-stage && cp -R task-panel /tmp/tp-stage/
+# edit /tmp/tp-stage/task-panel ...
+/tmp/tp-stage/task-panel/tests/gate.sh
+```
+
+`tests/gate.sh` runs the viewer suite (`tests/viewer_test.py`, a pseudo-terminal driver
+with iTerm faked) on the Mac and on a Linux box over SSH, compiles every AppleScript the
+viewer generated, runs `claude plugin validate` and `claude plugin test`, and copies to the
+live folder only if all of it passes. Put the Linux box's ssh host name in
+`TRACKER_TEST_HOST` or `~/.config/task-panel/test-host`.
+

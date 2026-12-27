@@ -77,6 +77,7 @@ let mirrorFile: string | undefined
 let itermSession: string | undefined
 let settingsFile: string | undefined
 let downloadsDir: string | undefined
+let gotoFile: string | undefined
 
 async function initPaths($: EngineInterface) {
   const home = await $.env.get('HOME')
@@ -85,6 +86,7 @@ async function initPaths($: EngineInterface) {
   await $.process.run(['/bin/mkdir', '-p', `${home}/.claude/task-panel`])
   settingsFile = `${home}/.claude/task-panel/${id}.settings.json`
   downloadsDir = `${home}/Downloads`
+  gotoFile = `${home}/.claude/task-panel/${id}.goto.json`
 }
 
 async function doneHours($: EngineInterface): Promise<number> {
@@ -276,6 +278,23 @@ export const register: Register = on => {
     return { text: await togglePane($) }
   }).catch(() => ({ text: 'The Tasks panel could not be updated.' }))
 
+  // Jump to a task: a click in the iTerm strip writes <session>.goto.json and
+  // sends F12 to this pane. Claude Code scrolls the conversation only for the
+  // person's own input, which this key is, so the scroll happens here.
+  on('ui.key', { component: 'Prompt' }, async ($, e: any, next) => {
+    if (!(e.key === 'f12' || (e.ctrl && e.key === ']')) || !gotoFile) return next(e)
+    let anchor = ''
+    try {
+      const goto = JSON.parse(await $.fs.read(gotoFile))
+      if (Date.now() - Number(goto.at) < 10000) anchor = String(goto.anchor ?? '')
+    } catch {}
+    if (!anchor) return {}
+    const moved: any = await $.ui.scroll({ to: { requestId: anchor }, block: 'center' })
+    if (moved?.deny) $.ui.toast(`Can't jump there: ${moved.deny}`)
+
+    return {}
+  }).catch(() => ({}))
+
   on('prompt.compose', async ($, e, next) => {
     const composed = await next(e)
 
@@ -303,6 +322,7 @@ export const register: Register = on => {
       state: color,
       detail,
       source: existing?.source ?? 'agent',
+      anchor: e.tool_use_id || existing?.anchor,
     })
 
     return { result: `"${name}" is now ${LABEL[color]}.` }
@@ -321,6 +341,7 @@ export const register: Register = on => {
           state: 'yellow',
           detail: String(task.description ?? e.description ?? ''),
           source: 'task',
+          anchor: e.tool_use_id,
         })
       }
     }
@@ -344,6 +365,7 @@ export const register: Register = on => {
             name: e.subject ? shortName(e.subject) : item.name,
             detail: e.description ?? item.detail,
             state,
+            anchor: e.tool_use_id || item.anchor,
           })
         }
       }
@@ -366,6 +388,7 @@ export const register: Register = on => {
           state: td.status === 'completed' ? 'green' : td.status === 'in_progress' ? 'blue' : 'yellow',
           detail: String(td.content ?? ''),
           source: 'todo' as const,
+          anchor: e.tool_use_id,
           updatedAt: tasks.find(t => t.id === `d:${i}:${shortName(td.content ?? '').toLowerCase()}`)?.updatedAt ?? now,
         }))
       return [...kept, ...mirrored]

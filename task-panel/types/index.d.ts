@@ -7,6 +7,8 @@ export type Task = {
   detail: string
   source: 'agent' | 'todo' | 'task'
   updatedAt: number
+  /** tool_use_id of the call that last changed it: where to jump in the transcript */
+  anchor?: string
 }
 
 declare module 'claude-code' {

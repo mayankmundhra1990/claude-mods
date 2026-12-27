@@ -3,7 +3,8 @@
 
 Reads the JSON list the task-panel mod writes for that session and redraws
 whenever it changes. Click a row (or move with the arrows / j k and press
-Enter) to expand its details. The ✓ at the right edge hides a task (it comes
+Enter) to expand its details; a click also scrolls the Claude pane back to where
+that task was last updated, and a double-click renames it. The ✓ at the right edge hides a task (it comes
 back if its agent reopens it); the ✓ at the right of the counts line clears
 every done task; ↶ undo brings back the last thing hidden. After a click the
 keyboard goes back to the Claude pane, so typing never lands here.
@@ -45,13 +46,44 @@ def save_settings(path, settings):
     os.replace(tmp, settings_path(path))
 
 
+def names_path(path):
+    return path[:-5] + ".names.json" if path.endswith(".json") else path + ".names"
+
+
+def load_names(path):
+    """Names the user gave tasks here (double-click), by task id. The agent keeps
+    using the original name as the key; only the display changes."""
+    try:
+        with open(names_path(path)) as f:
+            n = json.load(f)
+        return n if isinstance(n, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def save_names(path, names):
+    tmp = names_path(path) + ".tmp"
+    with open(tmp, "w") as f:
+        json.dump(names, f)
+    os.replace(tmp, names_path(path))
+
+
+def renamed(path, tasks):
+    names = load_names(path)
+    return [{**t, "name": names[t.get("id")]} if t.get("id") in names else t for t in tasks]
+
+
+def goto_path(path):
+    return path[:-5] + ".goto.json" if path.endswith(".json") else path + ".goto"
+
+
 def load_all(path):
     try:
         with open(path) as f:
             tasks = json.load(f)
     except (OSError, ValueError):
         return []
-    return [t for t in tasks if isinstance(t, dict)]
+    return renamed(path, [t for t in tasks if isinstance(t, dict)])
 
 
 def export_done(path):
@@ -77,6 +109,14 @@ def export_done(path):
     return len(done)
 
 
+def load_all_raw(path):
+    try:
+        with open(path) as f:
+            return [t for t in json.load(f) if isinstance(t, dict)]
+    except (OSError, ValueError, TypeError):
+        return []
+
+
 def load(path, done_hours=DEFAULT_DONE_HOURS):
     try:
         with open(path) as f:
@@ -84,7 +124,7 @@ def load(path, done_hours=DEFAULT_DONE_HOURS):
     except (OSError, ValueError):
         return []
     now = time.time()
-    tasks = [t for t in tasks if isinstance(t, dict)]
+    tasks = renamed(path, [t for t in tasks if isinstance(t, dict)])
     tasks = [t for t in tasks if t.get("state") != "green" or now - t.get("updatedAt", 0) / 1000 < done_hours * 3600]
     tasks.sort(key=lambda t: (ORDER.get(t.get("state"), 9), -t.get("updatedAt", 0)))
     return tasks
@@ -110,12 +150,14 @@ def save_hidden(path, hidden):
     os.replace(tmp, hidden_path(path))
 
 
-def give_focus_back():
+def give_focus_back(keys=""):
     """After a click, return the keyboard to the Claude pane beside this strip, so
-    whatever is typed next goes to Claude and not here."""
+    whatever is typed next goes to Claude and not here. `keys` is sent to it
+    first (F12 asks the mod to scroll to a task)."""
     me = os.environ.get("ITERM_SESSION_ID", "").split(":")[-1]
     if not me:
         return
+    send_line = f'\n            tell s to write text (ASCII character 27) & "{keys}" newline no' if keys else ""
     script = f'''tell application "iTerm2"
   repeat with w in windows
     repeat with t in tabs of w
@@ -123,7 +165,7 @@ def give_focus_back():
       if ids contains "{me}" then
         repeat with s in sessions of t
           if (id of s) is not "{me}" then
-            select s
+            select s{send_line}
             return
           end if
         end repeat
@@ -131,7 +173,25 @@ def give_focus_back():
     end repeat
   end repeat
 end tell'''
-    subprocess.Popen(["/usr/bin/osascript", "-e", script], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    try:  # TRACKER_OSASCRIPT lets the tests capture the script instead of running it
+        subprocess.Popen([os.environ.get("TRACKER_OSASCRIPT", "/usr/bin/osascript"), "-e", script],
+                         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    except OSError:
+        pass
+
+
+def jump(path, task):
+    """Scroll the Claude pane to the call that last changed this task."""
+    anchor = task.get("anchor")
+    if not anchor:
+        give_focus_back()
+        return False
+    tmp = goto_path(path) + ".tmp"
+    with open(tmp, "w") as f:
+        json.dump({"anchor": anchor, "at": int(time.time() * 1000)}, f)
+    os.replace(tmp, goto_path(path))
+    give_focus_back("[24~")  # F12
+    return True
 
 
 def age(ms):
@@ -159,6 +219,8 @@ def main(scr, path):
     flash, flash_until = "", 0.0
     loaded_at = 0.0
     undo_drawn = False
+    pending = None  # (task id, time) of a row click that may become a double-click
+    editing, buf = None, ""  # task id being renamed, and the text typed so far
     script_mtime = os.stat(__file__).st_mtime
     print("\033[?1003h", end="", flush=True)  # report pointer motion, for hover
     while True:
@@ -190,6 +252,15 @@ def main(scr, path):
                  if t.get("id") not in hidden_at
                  or (t.get("state") != "green" and t.get("updatedAt", 0) > hidden_at[t.get("id")])]
         sel = min(sel, max(0, len(tasks) - 1))
+        if pending and time.time() - pending[1] >= 0.35:  # a single click: expand and jump
+            tid_ = pending[0]
+            pending = None
+            hit = next((t for t in tasks if t.get("id") == tid_), None)
+            if hit:
+                sel = tasks.index(hit)
+                expanded.symmetric_difference_update({tid_})
+                if not jump(path, hit):
+                    flash, flash_until = "no jump point yet", time.time() + 3
 
         h, w = scr.getmaxyx()
         scr.erase()
@@ -218,8 +289,13 @@ def main(scr, path):
             ("clear",): f"✓ clears all {len(done_ids)} done",
             ("export",): "⤓ download done tasks",
             ("hours",): f"done clears after {int(hours)}h",
+            ("row",): "click jumps, 2× renames",
         }
-        if time.time() < flash_until:
+        if editing:
+            hint_text = "⏎ save · esc cancel"
+        if editing:
+            scr.addnstr(y, 0, hint_text, w - 1, curses.color_pair(4))
+        elif time.time() < flash_until:
             scr.addnstr(y, 0, flash, w - 1, curses.color_pair(4))
         elif hover in hints:
             hint = hints[hover]
@@ -240,7 +316,15 @@ def main(scr, path):
             is_open = tid in expanded
             attr = curses.A_REVERSE if i == sel else 0
             scr.addnstr(y, 0, "●", 1, curses.color_pair(pair.get(st, 3)) | curses.A_BOLD)
-            name = t.get("name", "")[: max(1, w - 8)]
+            if tid == editing:
+                box = max(1, w - 4)
+                shown = (buf + "▏")[-box:]
+                scr.addnstr(y, 2, shown.ljust(box), box, curses.A_REVERSE)
+                rowmap[y] = i
+                y += 1
+                continue
+            full, room = t.get("name", ""), max(2, w - 7)
+            name = full if len(full) <= room else full[: room - 1] + "…"
             scr.addnstr(y, 2, name, w - 3, attr | (curses.A_BOLD if st == "red" else 0))
             scr.addnstr(y, min(w - 4, 3 + len(name)), "▾" if is_open else "▸", 1, curses.A_DIM)
             tick_attr = curses.color_pair(4) | curses.A_BOLD | curses.A_REVERSE if hover == ("tick", y) else curses.A_DIM
@@ -275,8 +359,33 @@ def main(scr, path):
                     scr.addnstr(ly, lx + 2, names[st], max(1, col - 3), curses.A_DIM)
         scr.refresh()
 
-        k = scr.getch()
-        if k == -1:
+        scr.timeout(80 if pending else 500)
+        try:
+            k = scr.get_wch()
+        except curses.error:
+            continue
+        if isinstance(k, str):
+            k = ord(k) if len(k) == 1 else -1
+        if k == curses.KEY_F10:  # sent by sidebar.sh close; never typed by accident
+            break
+        if editing and k != curses.KEY_MOUSE:
+            if k in (10, 13, curses.KEY_ENTER):
+                names = load_names(path)
+                original = next((t.get("name") for t in load_all_raw(path) if t.get("id") == editing), None)
+                if buf.strip() and buf.strip() != original:
+                    names[editing] = buf.strip()
+                else:
+                    names.pop(editing, None)
+                save_names(path, names)
+                editing, mtime = None, None
+                give_focus_back()
+            elif k == 27:
+                editing = None
+                give_focus_back()
+            elif k in (curses.KEY_BACKSPACE, 127, 8):
+                buf = buf[:-1]
+            elif k >= 32 and chr(k).isprintable() and len(buf) < 40:
+                buf += chr(k)
             continue
         if k in (curses.KEY_DOWN, ord("j")):
             sel = min(sel + 1, max(0, len(tasks) - 1))
@@ -290,19 +399,29 @@ def main(scr, path):
                 _, mx, my, _, bstate = curses.getmouse()
             except curses.error:
                 continue
-            if bstate & (curses.BUTTON1_CLICKED | curses.BUTTON1_PRESSED):
-                give_focus_back()
             on_clear = my == 0 and mx >= w - 3 and any(t.get("state") == "green" for t in tasks)
             on_undo = my == 0 and undo_drawn and not on_clear and w - 4 - len("↶ undo") <= mx < w - 3
             on_tick = my in rowmap and mx >= w - 3 and my not in detail_rows
             on_export = my == footer_y and mx < len("⤓ export")
             on_hours = my == footer_y and mx >= hours_x
             new_hover = (("clear",) if on_clear else ("undo",) if on_undo else ("tick", my) if on_tick
-                         else ("export",) if on_export else ("hours",) if on_hours else None)
+                         else ("export",) if on_export else ("hours",) if on_hours
+                         else ("row",) if my in rowmap and my not in detail_rows else None)
+            double = bstate & (curses.BUTTON1_DOUBLE_CLICKED | curses.BUTTON1_TRIPLE_CLICKED)
+            if double and my in rowmap and not on_tick:  # curses paired the clicks itself
+                pending, editing, buf = None, tasks[rowmap[my]].get("id"), tasks[rowmap[my]].get("name", "")
+                continue
             clicked = bstate & (curses.BUTTON1_CLICKED | curses.BUTTON1_PRESSED)
             if not clicked:
                 hover = new_hover
                 continue
+            on_row = my in rowmap and not on_tick
+            if editing:
+                if on_row and tasks[rowmap[my]].get("id") == editing:
+                    continue  # clicks inside the field keep editing
+                editing = None  # a click elsewhere cancels the rename
+            if not on_row:
+                give_focus_back()
             if on_export:
                 n = export_done(path)
                 flash, flash_until = f"saved {n} to Downloads", time.time() + 4
@@ -334,7 +453,10 @@ def main(scr, path):
                     continue
                 sel = rowmap[my]
                 tid = tasks[sel].get("id", str(sel))
-                expanded.symmetric_difference_update({tid})
+                if pending and pending[0] == tid and time.time() - pending[1] < 0.35:
+                    pending, editing, buf = None, tid, tasks[sel].get("name", "")
+                else:
+                    pending = (tid, time.time())
 
 
 if __name__ == "__main__":
@@ -346,3 +468,8 @@ if __name__ == "__main__":
         curses.wrapper(main, sys.argv[1])
     except KeyboardInterrupt:
         pass
+    except Exception:  # keep a record, so a strip that vanishes can be diagnosed
+        import traceback
+        with open(os.path.expanduser("~/.claude/task-panel/viewer-crash.log"), "a") as f:
+            f.write(f"--- {datetime.now():%Y-%m-%d %H:%M:%S} {sys.argv[1]}\n{traceback.format_exc()}")
+        raise

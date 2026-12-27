@@ -87,7 +87,7 @@ case $action in
     if pane_exists; then
       osascript -e "$find_session
         set r to findSession(\"$(<$state)\")
-        tell application \"iTerm2\" to tell (item 1 of r) to write text \"q\" newline no" >/dev/null 2>&1
+        tell application \"iTerm2\" to tell (item 1 of r) to write text ((ASCII character 27) & \"[21~\") newline no" >/dev/null 2>&1
     fi
     rm -f $state
     echo closed ;;
