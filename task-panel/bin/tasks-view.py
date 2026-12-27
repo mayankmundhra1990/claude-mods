@@ -3,10 +3,10 @@
 
 Reads the JSON list the task-panel mod writes for that session and redraws
 whenever it changes. Click a row (or move with the arrows / j k and press
-Enter) to expand its details. The ✓ at the right edge hides a task for good
-(x on the keyboard); the ✓ at the right of the counts line clears every done
-task (c); ↶ undo at the top, or u, brings back the last thing hidden.
-q closes the panel.
+Enter) to expand its details. The ✓ at the right edge hides a task (it comes
+back if its agent reopens it); the ✓ at the right of the counts line clears
+every done task; ↶ undo brings back the last thing hidden. After a click the
+keyboard goes back to the Claude pane, so typing never lands here.
 """
 import curses
 import json
@@ -74,7 +74,6 @@ def export_done(path):
         w.writerow(["finished", "task", "details", "session"])
         for t in done:
             w.writerow([when(t), t.get("name", ""), t.get("detail", ""), sid])
-    subprocess.run(["/usr/bin/open", "-R", base + ".md"], check=False)
     return len(done)
 
 
@@ -111,6 +110,30 @@ def save_hidden(path, hidden):
     os.replace(tmp, hidden_path(path))
 
 
+def give_focus_back():
+    """After a click, return the keyboard to the Claude pane beside this strip, so
+    whatever is typed next goes to Claude and not here."""
+    me = os.environ.get("ITERM_SESSION_ID", "").split(":")[-1]
+    if not me:
+        return
+    script = f'''tell application "iTerm2"
+  repeat with w in windows
+    repeat with t in tabs of w
+      set ids to id of sessions of t
+      if ids contains "{me}" then
+        repeat with s in sessions of t
+          if (id of s) is not "{me}" then
+            select s
+            return
+          end if
+        end repeat
+      end if
+    end repeat
+  end repeat
+end tell'''
+    subprocess.Popen(["/usr/bin/osascript", "-e", script], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+
 def age(ms):
     m = max(0, int((time.time() - ms / 1000) / 60))
     if m < 60:
@@ -134,6 +157,8 @@ def main(scr, path):
     hover = None
     settings, settings_mtime = load_settings(path), None
     flash, flash_until = "", 0.0
+    loaded_at = 0.0
+    undo_drawn = False
     script_mtime = os.stat(__file__).st_mtime
     print("\033[?1003h", end="", flush=True)  # report pointer motion, for hover
     while True:
@@ -154,12 +179,16 @@ def main(scr, path):
             sm = None
         if sm != settings_mtime:
             settings_mtime, settings, mtime = sm, load_settings(path), None  # reload list with new expiry
-        if m != mtime:
-            mtime, all_tasks = m, load(path, settings["doneHours"])
-        hidden_ids = set()
+        if m != mtime or time.time() - loaded_at > 60:
+            mtime, all_tasks, loaded_at = m, load(path, settings["doneHours"]), time.time()
+        hidden_at = {}
         for hd in hidden:  # one task, or a group cleared together (undone together)
-            hidden_ids.update(hd.get("ids") or [hd.get("id")])
-        tasks = [t for t in all_tasks if t.get("id") not in hidden_ids]
+            for i_ in hd.get("ids") or [hd.get("id")]:
+                hidden_at[i_] = hd.get("at", 0)
+        # A hidden task comes back if its agent reopens it (any state but done) after the hide.
+        tasks = [t for t in all_tasks
+                 if t.get("id") not in hidden_at
+                 or (t.get("state") != "green" and t.get("updatedAt", 0) > hidden_at[t.get("id")])]
         sel = min(sel, max(0, len(tasks) - 1))
 
         h, w = scr.getmaxyx()
@@ -179,7 +208,8 @@ def main(scr, path):
             scr.addnstr(y, w - 2, "✓", 1, ca)
         undo_label = "↶ undo"
         undo_x = w - 4 - len(undo_label)
-        if hidden and undo_x > x:
+        undo_drawn = bool(hidden) and undo_x > x
+        if undo_drawn:
             scr.addnstr(y, undo_x, undo_label, len(undo_label), curses.A_BOLD | (curses.A_REVERSE if hover == ("undo",) else 0))
         y += 1
         hours = settings["doneHours"]
@@ -248,27 +278,6 @@ def main(scr, path):
         k = scr.getch()
         if k == -1:
             continue
-        if k in (ord("q"), ord("Q")):
-            print("\033[?1003l", end="", flush=True)
-            return
-        if k in (ord("u"), ord("U")) and hidden:
-            hidden.pop()
-            save_hidden(path, hidden)
-            continue
-        if k in (ord("e"), ord("E")):
-            n = export_done(path)
-            flash, flash_until = f"saved {n} to Downloads", time.time() + 4
-            continue
-        if k in (ord("c"), ord("C")):
-            done = [t.get("id") for t in tasks if t.get("state") == "green"]
-            if done:
-                hidden.append({"ids": done, "name": f"{len(done)} done"})
-                save_hidden(path, hidden)
-            continue
-        if k in (ord("x"), curses.KEY_DC) and tasks:
-            hidden.append({"id": tasks[sel].get("id"), "name": tasks[sel].get("name")})
-            save_hidden(path, hidden)
-            continue
         if k in (curses.KEY_DOWN, ord("j")):
             sel = min(sel + 1, max(0, len(tasks) - 1))
         elif k in (curses.KEY_UP, ord("k")):
@@ -281,8 +290,10 @@ def main(scr, path):
                 _, mx, my, _, bstate = curses.getmouse()
             except curses.error:
                 continue
+            if bstate & (curses.BUTTON1_CLICKED | curses.BUTTON1_PRESSED):
+                give_focus_back()
             on_clear = my == 0 and mx >= w - 3 and any(t.get("state") == "green" for t in tasks)
-            on_undo = my == 0 and hidden and not on_clear and w - 4 - len("↶ undo") <= mx < w - 3
+            on_undo = my == 0 and undo_drawn and not on_clear and w - 4 - len("↶ undo") <= mx < w - 3
             on_tick = my in rowmap and mx >= w - 3 and my not in detail_rows
             on_export = my == footer_y and mx < len("⤓ export")
             on_hours = my == footer_y and mx >= hours_x
@@ -304,7 +315,7 @@ def main(scr, path):
                 continue
             if on_clear:
                 done = [t.get("id") for t in tasks if t.get("state") == "green"]
-                hidden.append({"ids": done, "name": f"{len(done)} done"})
+                hidden.append({"ids": done, "name": f"{len(done)} done", "at": int(time.time() * 1000)})
                 save_hidden(path, hidden)
                 hover = None
                 continue
@@ -314,7 +325,7 @@ def main(scr, path):
                 continue
             if on_tick:
                 t = tasks[rowmap[my]]
-                hidden.append({"id": t.get("id"), "name": t.get("name")})
+                hidden.append({"id": t.get("id"), "name": t.get("name"), "at": int(time.time() * 1000)})
                 save_hidden(path, hidden)
                 hover = None
                 continue

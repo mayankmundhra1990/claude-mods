@@ -142,7 +142,7 @@ async function sidebar($: EngineInterface, action: 'open' | 'close' | 'status') 
   if (!mirrorFile || !itermSession) return 'unavailable'
   const r = await $.process.run(
     ['/bin/zsh', `${$.plugin.root}/bin/sidebar.sh`, action, itermSession, mirrorFile, '24'],
-    { timeoutMs: 30000 },
+    { timeoutMs: 120000 },
   )
 
   return String(r.stdout ?? '').trim() || String(r.stderr ?? '').trim()

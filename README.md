@@ -55,11 +55,12 @@ curl -fsSL https://raw.githubusercontent.com/mayankmundhra1990/claude-mods/main/
 
 - `/tracker` in a Claude window: hide / show its strip
 - ⌘⇧↩ in the Claude pane: peek (maximize the Claude pane), again to restore
-- In the strip: click or ↑↓/j k + Enter to expand; the ✓ at a task's right edge (or `x`)
-  hides it; the ✓ at the right of the counts line (or `c`) clears every done task;
-  ↶ undo (or `u`) brings back the last thing hidden; `q` closes
+- In the strip: click a task to expand it; the ✓ at a task's right edge hides it (it
+  comes back if its agent reopens it); the ✓ at the right of the counts line clears every
+  done task; ↶ undo brings back the last thing hidden. After any click the keyboard
+  returns to the Claude pane, so typing never lands in the strip.
 - A 2×2 legend at the bottom: ● for you · ● pending · ● underway · ● done
-- Footer **⤓ export** (or `e`, or `/tracker export`): saves every completed task of the
+- Footer **⤓ export** (or `/tracker export`): saves every completed task of the
   session, including hidden and expired ones, to `~/Downloads` as `.md` and `.csv`
 - Footer **⏱ 48h**: done tasks clear automatically after this many hours (default 48).
   Click to cycle 24h / 48h / 72h / 7d, or type `/tracker hours N`. The setting is **per

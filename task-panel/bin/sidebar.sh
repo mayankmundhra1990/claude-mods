@@ -114,7 +114,9 @@ on error
 end try
 tell application \"iTerm2\" to set name of v to \"Tracker\"
 tell application \"iTerm2\" to set vid to id of v
-sizePane(vid, \"$sid\", $width)
+try
+  sizePane(vid, \"$sid\", $width)
+end try
 return vid" 2>&1)
     if [[ $vid == ERR* || -z $vid || $vid == *error* ]]; then echo "$vid" >&2; exit 1; fi
     print -r -- $vid > $state
