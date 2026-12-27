@@ -4,7 +4,8 @@
 Reads the JSON list the task-panel mod writes for that session and redraws
 whenever it changes. Click a row (or move with the arrows / j k and press
 Enter) to expand its details. The ✓ at the right edge hides a task for good
-(x on the keyboard); ↶ undo at the top, or u, brings back the last one hidden.
+(x on the keyboard); the ✓ at the right of the counts line clears every done
+task (c); ↶ undo at the top, or u, brings back the last thing hidden.
 q closes the panel.
 """
 import curses
@@ -40,7 +41,7 @@ def load_hidden(path):
     try:
         with open(hidden_path(path)) as f:
             data = json.load(f)
-        return [h for h in data if isinstance(h, dict) and "id" in h]
+        return [h for h in data if isinstance(h, dict) and ("id" in h or "ids" in h)]
     except (OSError, ValueError):
         return []
 
@@ -89,7 +90,9 @@ def main(scr, path):
             m = None
         if m != mtime:
             mtime, all_tasks = m, load(path)
-        hidden_ids = {h["id"] for h in hidden}
+        hidden_ids = set()
+        for hd in hidden:  # one task, or a group cleared together (undone together)
+            hidden_ids.update(hd.get("ids") or [hd.get("id")])
         tasks = [t for t in all_tasks if t.get("id") not in hidden_ids]
         sel = min(sel, max(0, len(tasks) - 1))
 
@@ -104,17 +107,27 @@ def main(scr, path):
             if n and x < w - 3:
                 scr.addnstr(y, x, f"{n}", w - 1 - x, curses.color_pair(pair[s]) | curses.A_BOLD)
                 x += len(str(n)) + 1
+        done_ids = [t.get("id") for t in tasks if t.get("state") == "green"]
+        if done_ids:  # clear-all-done tick at the right edge of the counts line
+            ca = curses.color_pair(4) | curses.A_BOLD | (curses.A_REVERSE if hover == ("clear",) else 0)
+            scr.addnstr(y, w - 2, "✓", 1, ca)
         undo_label = "↶ undo"
-        undo_x = w - 1 - len(undo_label)
+        undo_x = w - 4 - len(undo_label)
         if hidden and undo_x > x:
             scr.addnstr(y, undo_x, undo_label, len(undo_label), curses.A_BOLD | (curses.A_REVERSE if hover == ("undo",) else 0))
         y += 1
-        scr.addnstr(y, 0, "─" * (w - 1), w - 1, curses.A_DIM)
+        if hover == ("clear",):
+            hint = f"✓ clears all {len(done_ids)} done"
+            scr.addnstr(y, max(0, w - 1 - len(hint)), hint, w - 1, curses.color_pair(4))
+        else:
+            scr.addnstr(y, 0, "─" * (w - 1), w - 1, curses.A_DIM)
         y += 1
+        legend = h >= 10
+        bottom = h - 3 if legend else h - 1  # rows the list may use
         if not tasks:
             scr.addnstr(y, 0, "No tasks yet", w - 1, curses.A_DIM)
         for i, t in enumerate(tasks):
-            if y >= h - 1:
+            if y >= bottom:
                 break
             st = t.get("state", "blue")
             tid = t.get("id", str(i))
@@ -132,13 +145,24 @@ def main(scr, path):
                 lines = [f"{LABEL.get(st, '')} · {age(t.get('updatedAt', 0))}"]
                 lines += textwrap.wrap(t.get("detail", ""), max(8, w - 3)) or []
                 for j, line in enumerate(lines):
-                    if y >= h - 1:
+                    if y >= bottom:
                         break
                     a = curses.color_pair(pair.get(st, 3)) if j == 0 else curses.A_DIM
                     scr.addnstr(y, 2, line, w - 5, a)
                     rowmap[y] = i
                     detail_rows.add(y)
                     y += 1
+        if legend:  # 2x2 colour key
+            names = {"red": "awaiting you", "yellow": "pending", "blue": "underway", "green": "done"}
+            if w < 26:
+                names["red"] = "for you"
+            col = (w - 1) // 2
+            for r, row in enumerate((("red", "yellow"), ("blue", "green"))):
+                ly = h - 2 + r
+                for c_, st in enumerate(row):
+                    lx = c_ * col
+                    scr.addnstr(ly, lx, "●", 1, curses.color_pair(pair[st]) | curses.A_BOLD)
+                    scr.addnstr(ly, lx + 2, names[st], max(1, col - 3), curses.A_DIM)
         scr.refresh()
 
         k = scr.getch()
@@ -150,6 +174,12 @@ def main(scr, path):
         if k in (ord("u"), ord("U")) and hidden:
             hidden.pop()
             save_hidden(path, hidden)
+            continue
+        if k in (ord("c"), ord("C")):
+            done = [t.get("id") for t in tasks if t.get("state") == "green"]
+            if done:
+                hidden.append({"ids": done, "name": f"{len(done)} done"})
+                save_hidden(path, hidden)
             continue
         if k in (ord("x"), curses.KEY_DC) and tasks:
             hidden.append({"id": tasks[sel].get("id"), "name": tasks[sel].get("name")})
@@ -167,12 +197,19 @@ def main(scr, path):
                 _, mx, my, _, bstate = curses.getmouse()
             except curses.error:
                 continue
-            on_undo = my == 0 and hidden and mx >= w - 1 - len("↶ undo")
+            on_clear = my == 0 and mx >= w - 3 and any(t.get("state") == "green" for t in tasks)
+            on_undo = my == 0 and hidden and not on_clear and w - 4 - len("↶ undo") <= mx < w - 3
             on_tick = my in rowmap and mx >= w - 3 and my not in detail_rows
-            new_hover = ("undo",) if on_undo else ("tick", my) if on_tick else None
+            new_hover = ("clear",) if on_clear else ("undo",) if on_undo else ("tick", my) if on_tick else None
             clicked = bstate & (curses.BUTTON1_CLICKED | curses.BUTTON1_PRESSED)
             if not clicked:
                 hover = new_hover
+                continue
+            if on_clear:
+                done = [t.get("id") for t in tasks if t.get("state") == "green"]
+                hidden.append({"ids": done, "name": f"{len(done)} done"})
+                save_hidden(path, hidden)
+                hover = None
                 continue
             if on_undo:
                 hidden.pop()
