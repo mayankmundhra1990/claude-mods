@@ -8,7 +8,7 @@ terminal, so you can see at a glance what every agent is doing:
 | 🔴 | `waiting_on_user` | needs your answer, approval, login or file |
 | 🟡 | `waiting_on_agent` | queued, or waiting on a background agent / timer / deploy |
 | 🔵 | `in_progress` | being worked on right now |
-| 🟢 | `done` | finished (drops off after 24 h) |
+| 🟢 | `done` | finished (clears after 48 h by default; per-session setting) |
 
 Sorted red → yellow → blue → green. Click a task to expand its details; the **✓** on the
 right edge hides a task for good, and **↶ undo** at the top brings it back.
@@ -59,6 +59,11 @@ curl -fsSL https://raw.githubusercontent.com/mayankmundhra1990/claude-mods/main/
   hides it; the ✓ at the right of the counts line (or `c`) clears every done task;
   ↶ undo (or `u`) brings back the last thing hidden; `q` closes
 - A 2×2 legend at the bottom: ● for you · ● pending · ● underway · ● done
+- Footer **⤓ export** (or `e`, or `/tracker export`): saves every completed task of the
+  session, including hidden and expired ones, to `~/Downloads` as `.md` and `.csv`
+- Footer **⏱ 48h**: done tasks clear automatically after this many hours (default 48).
+  Click to cycle 24h / 48h / 72h / 7d, or type `/tracker hours N`. The setting is **per
+  session** (kept in `~/.claude/task-panel/<session-id>.settings.json`, so it survives a resume)
 
 ## Rule for every agent (put in `~/.claude/CLAUDE.md`)
 

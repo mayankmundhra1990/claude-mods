@@ -27,8 +27,10 @@ const FROM_TOOL: Record<string, TaskState> = {
   in_progress: 'blue',
   done: 'green',
 }
-// Done items older than this drop off the panel.
-const GREEN_TTL_MS = 24 * 60 * 60 * 1000
+// Done items drop off after this many hours, unless the session sets its own
+// (`/tracker hours N`, or the ⏱ label in the strip), kept per session in
+// ~/.claude/task-panel/<session>.settings.json.
+const DEFAULT_DONE_HOURS = 48
 
 const GUIDANCE = [
   '# Tasks panel (mandatory)',
@@ -73,6 +75,68 @@ async function readTasks($: EngineInterface): Promise<Task[]> {
 // iTerm split beside the window (bin/sidebar.sh), which works at any width.
 let mirrorFile: string | undefined
 let itermSession: string | undefined
+let settingsFile: string | undefined
+let downloadsDir: string | undefined
+
+async function initPaths($: EngineInterface) {
+  const home = await $.env.get('HOME')
+  if (!home) return
+  const id = await $.session.id()
+  await $.process.run(['/bin/mkdir', '-p', `${home}/.claude/task-panel`])
+  settingsFile = `${home}/.claude/task-panel/${id}.settings.json`
+  downloadsDir = `${home}/Downloads`
+}
+
+async function doneHours($: EngineInterface): Promise<number> {
+  if (!settingsFile) return DEFAULT_DONE_HOURS
+  try {
+    const h = JSON.parse(await $.fs.read(settingsFile)).doneHours
+    return typeof h === 'number' && h > 0 ? h : DEFAULT_DONE_HOURS
+  } catch {
+    return DEFAULT_DONE_HOURS
+  }
+}
+
+async function setDoneHours($: EngineInterface, hours: number) {
+  if (!settingsFile) return
+  let current: Record<string, unknown> = {}
+  try {
+    current = JSON.parse(await $.fs.read(settingsFile))
+  } catch {}
+  await $.fs.write(settingsFile, JSON.stringify({ ...current, doneHours: hours }))
+}
+
+async function exportDone($: EngineInterface) {
+  if (!downloadsDir) return 'No Downloads folder found.'
+  const id = (await $.session.id()).slice(0, 8)
+  const now = await $.clock.now()
+  const d = new Date(now)
+  const pad = (n: number) => String(n).padStart(2, '0')
+  const stamp = `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}-${pad(d.getHours())}${pad(d.getMinutes())}`
+  const when = (ms: number) => {
+    const t = new Date(ms)
+    return `${t.getFullYear()}-${pad(t.getMonth() + 1)}-${pad(t.getDate())} ${pad(t.getHours())}:${pad(t.getMinutes())}`
+  }
+  const done = (await readTasks($)).filter(t => t.state === 'green').sort((a, b) => b.updatedAt - a.updatedAt)
+  const base = `${downloadsDir}/tracker-done-${stamp}-${id}`
+  const md = [
+    `# Completed tasks — session ${id}`,
+    '',
+    `_exported ${when(now)}_`,
+    '',
+    '| Finished | Task | Details |',
+    '|---|---|---|',
+    ...done.map(t => `| ${when(t.updatedAt)} | ${t.name} | ${t.detail.replace(/\|/g, '\\|').replace(/\n/g, ' ')} |`),
+    ...(done.length ? [] : ['| | (none yet) | |']),
+    '',
+  ].join('\n')
+  const q = (v: string) => `"${v.replace(/"/g, '""')}"`
+  const csv = ['finished,task,details,session', ...done.map(t => [when(t.updatedAt), t.name, t.detail, id].map(q).join(','))].join('\n') + '\n'
+  await $.fs.write(`${base}.md`, md)
+  await $.fs.write(`${base}.csv`, csv)
+
+  return `Saved ${done.length} completed task(s) to ${base}.md and .csv`
+}
 
 async function sidebar($: EngineInterface, action: 'open' | 'close' | 'status') {
   if (!mirrorFile || !itermSession) return 'unavailable'
@@ -89,7 +153,6 @@ async function setUpMirror($: EngineInterface) {
   const home = await $.env.get('HOME')
   if (!iterm || !home) return false
   const id = await $.session.id()
-  await $.process.run(['/bin/mkdir', '-p', `${home}/.claude/task-panel`])
   mirrorFile = `${home}/.claude/task-panel/${id}.json`
   itermSession = iterm.includes(':') ? iterm.slice(iterm.indexOf(':') + 1) : iterm
   await $.fs.write(mirrorFile, JSON.stringify(await readTasks($)))
@@ -154,7 +217,7 @@ export const register: Register = on => {
   on('session.start', async ($, e, next) => {
     await $.command.register({
       name: 'tracker',
-      description: 'Show or hide the Tasks side panel for this session',
+      description: 'Show/hide the Tasks strip · /tracker hours N (when done tasks clear) · /tracker export',
     })
     await $.tool.register({
       name: 'track',
@@ -178,6 +241,7 @@ export const register: Register = on => {
       isConcurrencySafe: true,
       whenToUse: 'Whenever a piece of work for the user starts, gets blocked on the user, is queued, or finishes.',
     })
+    await initPaths($)
     if (await setUpMirror($)) {
       if ((await $.ui.panes()).some(p => p.id === PANE)) void $.ui.close({ id: PANE })
       void sidebar($, 'open')
@@ -194,7 +258,23 @@ export const register: Register = on => {
     return next(e)
   })
 
-  on('command.run', { command: 'tracker' }, async $ => ({ text: await togglePane($) })).catch(() => ({ text: 'The Tasks panel could not be toggled.' }))
+  on('command.run', { command: 'tracker' }, async ($, e) => {
+    const args = String(e.args ?? '').trim()
+    const hours = /^hours\s+(\d+(?:\.\d+)?)\s*h?$/i.exec(args)
+    if (hours) {
+      const n = Number(hours[1])
+      if (!(n > 0)) return { text: 'Give a number of hours above 0, e.g. /tracker hours 48' }
+      await setDoneHours($, n)
+      $.ui.invalidate('ui.render')
+
+      return { text: `Done tasks in this session now clear after ${n} hours.` }
+    }
+    if (/^hours$/i.test(args)) return { text: `Done tasks in this session clear after ${await doneHours($)} hours. Change it with /tracker hours N.` }
+    if (/^export$/i.test(args)) return { text: await exportDone($) }
+    if (args) return { text: 'Use /tracker to show or hide the strip, /tracker hours N to set when done tasks clear, or /tracker export to save completed tasks to Downloads.' }
+
+    return { text: await togglePane($) }
+  }).catch(() => ({ text: 'The Tasks panel could not be updated.' }))
 
   on('prompt.compose', async ($, e, next) => {
     const composed = await next(e)
@@ -297,8 +377,9 @@ export const register: Register = on => {
   on('ui.render', { component: 'Pane', requestId: PANE }, async ($, e) => {
     const { Box, Text, Button } = $.ui.resolve(e)
     const now = await $.clock.now()
+    const ttlMs = (await doneHours($)) * 60 * 60 * 1000
     const tasks = (await readTasks($))
-      .filter(t => t.state !== 'green' || now - t.updatedAt < GREEN_TTL_MS)
+      .filter(t => t.state !== 'green' || now - t.updatedAt < ttlMs)
       .sort((a, b) => ORDER[a.state] - ORDER[b.state] || b.updatedAt - a.updatedAt)
     const { value: openIds } = await $.state.get(EXPANDED)
     const expanded = Array.isArray(openIds) ? openIds : []

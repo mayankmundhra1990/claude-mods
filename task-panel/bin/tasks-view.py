@@ -13,14 +13,72 @@ import json
 import os
 import sys
 import textwrap
+import csv
+import subprocess
 import time
+from datetime import datetime
 
 ORDER = {"red": 0, "yellow": 1, "blue": 2, "green": 3}
 LABEL = {"red": "waiting on you", "yellow": "waiting on agent", "blue": "in progress", "green": "done"}
-GREEN_TTL = 24 * 3600
+DEFAULT_DONE_HOURS = 48
+HOUR_STEPS = [24, 48, 72, 168]
 
 
-def load(path):
+def settings_path(path):
+    return path[:-5] + ".settings.json" if path.endswith(".json") else path + ".settings"
+
+
+def load_settings(path):
+    try:
+        with open(settings_path(path)) as f:
+            data = json.load(f)
+        hours = data.get("doneHours", DEFAULT_DONE_HOURS)
+        return {"doneHours": hours if isinstance(hours, (int, float)) and hours > 0 else DEFAULT_DONE_HOURS}
+    except (OSError, ValueError, AttributeError):
+        return {"doneHours": DEFAULT_DONE_HOURS}
+
+
+def save_settings(path, settings):
+    tmp = settings_path(path) + ".tmp"
+    with open(tmp, "w") as f:
+        json.dump(settings, f)
+    os.replace(tmp, settings_path(path))
+
+
+def load_all(path):
+    try:
+        with open(path) as f:
+            tasks = json.load(f)
+    except (OSError, ValueError):
+        return []
+    return [t for t in tasks if isinstance(t, dict)]
+
+
+def export_done(path):
+    """Write every finished task (hidden or expired too) to ~/Downloads as .md and .csv."""
+    done = sorted((t for t in load_all(path) if t.get("state") == "green"), key=lambda t: -t.get("updatedAt", 0))
+    sid = os.path.basename(path)[:8]
+    stamp = datetime.now().strftime("%Y-%m-%d-%H%M")
+    base = os.path.join(os.path.expanduser("~/Downloads"), f"tracker-done-{stamp}-{sid}")
+    when = lambda t: datetime.fromtimestamp(t.get("updatedAt", 0) / 1000).strftime("%Y-%m-%d %H:%M")
+    with open(base + ".md", "w") as f:
+        f.write(f"# Completed tasks — session {sid}\n\n_exported {datetime.now():%Y-%m-%d %H:%M}_\n\n")
+        f.write("| Finished | Task | Details |\n|---|---|---|\n")
+        for t in done:
+            detail = str(t.get("detail", "")).replace("|", "\\|").replace("\n", " ")
+            f.write(f"| {when(t)} | {t.get('name', '')} | {detail} |\n")
+        if not done:
+            f.write("| | (none yet) | |\n")
+    with open(base + ".csv", "w", newline="") as f:
+        w = csv.writer(f)
+        w.writerow(["finished", "task", "details", "session"])
+        for t in done:
+            w.writerow([when(t), t.get("name", ""), t.get("detail", ""), sid])
+    subprocess.run(["/usr/bin/open", "-R", base + ".md"], check=False)
+    return len(done)
+
+
+def load(path, done_hours=DEFAULT_DONE_HOURS):
     try:
         with open(path) as f:
             tasks = json.load(f)
@@ -28,7 +86,7 @@ def load(path):
         return []
     now = time.time()
     tasks = [t for t in tasks if isinstance(t, dict)]
-    tasks = [t for t in tasks if t.get("state") != "green" or now - t.get("updatedAt", 0) / 1000 < GREEN_TTL]
+    tasks = [t for t in tasks if t.get("state") != "green" or now - t.get("updatedAt", 0) / 1000 < done_hours * 3600]
     tasks.sort(key=lambda t: (ORDER.get(t.get("state"), 9), -t.get("updatedAt", 0)))
     return tasks
 
@@ -74,6 +132,8 @@ def main(scr, path):
     expanded, sel, mtime, tasks, rowmap, all_tasks = set(), 0, None, [], {}, []
     hidden = load_hidden(path)  # a stack: the last one hidden is undone first
     hover = None
+    settings, settings_mtime = load_settings(path), None
+    flash, flash_until = "", 0.0
     script_mtime = os.stat(__file__).st_mtime
     print("\033[?1003h", end="", flush=True)  # report pointer motion, for hover
     while True:
@@ -88,8 +148,14 @@ def main(scr, path):
             m = os.stat(path).st_mtime
         except OSError:
             m = None
+        try:
+            sm = os.stat(settings_path(path)).st_mtime
+        except OSError:
+            sm = None
+        if sm != settings_mtime:
+            settings_mtime, settings, mtime = sm, load_settings(path), None  # reload list with new expiry
         if m != mtime:
-            mtime, all_tasks = m, load(path)
+            mtime, all_tasks = m, load(path, settings["doneHours"])
         hidden_ids = set()
         for hd in hidden:  # one task, or a group cleared together (undone together)
             hidden_ids.update(hd.get("ids") or [hd.get("id")])
@@ -116,14 +182,24 @@ def main(scr, path):
         if hidden and undo_x > x:
             scr.addnstr(y, undo_x, undo_label, len(undo_label), curses.A_BOLD | (curses.A_REVERSE if hover == ("undo",) else 0))
         y += 1
-        if hover == ("clear",):
-            hint = f"✓ clears all {len(done_ids)} done"
+        hours = settings["doneHours"]
+        hours_label = f"⏱ {int(hours)}h" if hours < 168 or hours % 24 else f"⏱ {int(hours // 24)}d"
+        hints = {
+            ("clear",): f"✓ clears all {len(done_ids)} done",
+            ("export",): "⤓ download done tasks",
+            ("hours",): f"done clears after {int(hours)}h",
+        }
+        if time.time() < flash_until:
+            scr.addnstr(y, 0, flash, w - 1, curses.color_pair(4))
+        elif hover in hints:
+            hint = hints[hover]
             scr.addnstr(y, max(0, w - 1 - len(hint)), hint, w - 1, curses.color_pair(4))
         else:
             scr.addnstr(y, 0, "─" * (w - 1), w - 1, curses.A_DIM)
         y += 1
         legend = h >= 10
-        bottom = h - 3 if legend else h - 1  # rows the list may use
+        footer_y = h - 3 if legend else h - 1
+        bottom = footer_y  # rows the list may use
         if not tasks:
             scr.addnstr(y, 0, "No tasks yet", w - 1, curses.A_DIM)
         for i, t in enumerate(tasks):
@@ -152,6 +228,10 @@ def main(scr, path):
                     rowmap[y] = i
                     detail_rows.add(y)
                     y += 1
+        export_label = "⤓ export"
+        scr.addnstr(footer_y, 0, export_label, w - 1, curses.A_BOLD | (curses.A_REVERSE if hover == ("export",) else 0))
+        hours_x = max(len(export_label) + 1, w - 1 - len(hours_label))
+        scr.addnstr(footer_y, hours_x, hours_label, max(1, w - 1 - hours_x), curses.A_DIM | (curses.A_REVERSE if hover == ("hours",) else 0))
         if legend:  # 2x2 colour key
             names = {"red": "awaiting you", "yellow": "pending", "blue": "underway", "green": "done"}
             if w < 26:
@@ -174,6 +254,10 @@ def main(scr, path):
         if k in (ord("u"), ord("U")) and hidden:
             hidden.pop()
             save_hidden(path, hidden)
+            continue
+        if k in (ord("e"), ord("E")):
+            n = export_done(path)
+            flash, flash_until = f"saved {n} to Downloads", time.time() + 4
             continue
         if k in (ord("c"), ord("C")):
             done = [t.get("id") for t in tasks if t.get("state") == "green"]
@@ -200,10 +284,23 @@ def main(scr, path):
             on_clear = my == 0 and mx >= w - 3 and any(t.get("state") == "green" for t in tasks)
             on_undo = my == 0 and hidden and not on_clear and w - 4 - len("↶ undo") <= mx < w - 3
             on_tick = my in rowmap and mx >= w - 3 and my not in detail_rows
-            new_hover = ("clear",) if on_clear else ("undo",) if on_undo else ("tick", my) if on_tick else None
+            on_export = my == footer_y and mx < len("⤓ export")
+            on_hours = my == footer_y and mx >= hours_x
+            new_hover = (("clear",) if on_clear else ("undo",) if on_undo else ("tick", my) if on_tick
+                         else ("export",) if on_export else ("hours",) if on_hours else None)
             clicked = bstate & (curses.BUTTON1_CLICKED | curses.BUTTON1_PRESSED)
             if not clicked:
                 hover = new_hover
+                continue
+            if on_export:
+                n = export_done(path)
+                flash, flash_until = f"saved {n} to Downloads", time.time() + 4
+                continue
+            if on_hours:
+                cur = settings["doneHours"]
+                nxt = next((x for x in HOUR_STEPS if x > cur), HOUR_STEPS[0])
+                settings = {**settings, "doneHours": nxt}
+                save_settings(path, settings)
                 continue
             if on_clear:
                 done = [t.get("id") for t in tasks if t.get("state") == "green"]
