@@ -1,6 +1,6 @@
 import type { EngineInterface, Register } from 'claude-code'
 
-import type { Task, TaskState } from '../types'
+import type { SessionStatus, Task, TaskState } from '../types'
 
 const PANE = 'tasks'
 const TITLE = 'Tasks'
@@ -162,6 +162,156 @@ async function setUpMirror($: EngineInterface) {
   return true
 }
 
+// Live status file: ~/.claude/task-panel/<session>.status.json, read by
+// outside tools (the Agent Dock) to show whether each session is working,
+// idle, waiting on the person, or gone. It is a public interface: keep the
+// field names (see SessionStatus in ../types). No task, prompt or answer text.
+let status: SessionStatus | undefined
+let statusDir: string | undefined
+let statusWrites: Promise<unknown> = Promise.resolve()
+let lastStatusWrite = 0
+let statusFlush: { cancel: () => void } | undefined
+let lastChunkBump = 0
+let askOpen = 0
+let waitingPrompt: SessionStatus['prompt'] = null
+
+const statusPath = (id: string) => `${statusDir}/${id}.status.json`
+
+function writeStatus($: EngineInterface): Promise<unknown> {
+  if (!status || !statusDir) return statusWrites
+  statusFlush?.cancel()
+  statusFlush = undefined
+  const snapshot = JSON.stringify(status)
+  const file = statusPath(status.session)
+  const tmp = `${file}.tmp`
+  lastStatusWrite = status.updatedAt
+  const write = async () => {
+    await $.fs.write(tmp, snapshot)
+    await $.process.run(['/bin/mv', '-f', tmp, file])
+  }
+  statusWrites = statusWrites.then(write, write).catch(() => {})
+
+  return statusWrites
+}
+
+// Every change but a bare lastActivity bump is written at once; bumps at most
+// once a second, the last one in a burst written when the second is up.
+async function setStatus($: EngineInterface, change: Partial<SessionStatus>, activityOnly = false) {
+  try {
+    if (!status) return
+    const now = await $.clock.now()
+    status = { ...status, ...change, updatedAt: now }
+    if (!activityOnly) return void (await writeStatus($))
+    const since = now - lastStatusWrite
+    if (since >= 1000) return void (await writeStatus($))
+    if (!statusFlush) statusFlush = $.clock.after(1000 - since, () => void writeStatus($))
+  } catch {}
+}
+
+async function bump($: EngineInterface) {
+  try {
+    if (status) await setStatus($, { lastActivity: await $.clock.now() }, true)
+  } catch {}
+}
+
+const cleanName = (raw: string) =>
+  raw
+    .replace(/\s+\([^()]*\)\s*$/, '')
+    .replace(/^[^\p{L}\p{N}]+/u, '')
+    .trim()
+    .slice(0, 60)
+
+async function sessionName($: EngineInterface, cwd: string): Promise<string> {
+  // A /rename title, as the transcript records it (its last custom-title row).
+  try {
+    const { transcriptPath } = await $.session.info()
+    if (transcriptPath) {
+      const r = await $.process.run(
+        ['/bin/sh', '-c', 'grep -a \'"type":"custom-title"\' "$1" | tail -n 1', 'sh', transcriptPath],
+        { timeoutMs: 5000 },
+      )
+      const line = String(r.stdout ?? '').trim()
+      const title = line ? cleanName(String(JSON.parse(line).customTitle ?? '')) : ''
+      if (title) return title
+    }
+  } catch {}
+  // The iTerm session's name (Claude Code titles it; drop the spinner and job).
+  if (itermSession && /^[0-9A-F-]+$/i.test(itermSession)) {
+    try {
+      const r = await $.process.run(
+        [
+          '/usr/bin/osascript',
+          '-e',
+          `tell application "iTerm2" to repeat with w in windows
+repeat with t in tabs of w
+repeat with s in sessions of t
+if unique id of s is "${itermSession}" then return name of s
+end repeat
+end repeat
+end repeat`,
+        ],
+        { timeoutMs: 5000 },
+      )
+      const name = cleanName(String(r.stdout ?? ''))
+      if (name) return name
+    } catch {}
+  }
+
+  return cwd.replace(/\/+$/, '').split('/').pop() || cwd
+}
+
+async function claudePid($: EngineInterface): Promise<number | null> {
+  // The parent of a child the mod starts is the Claude process itself.
+  try {
+    const r = await $.process.run(['/bin/sh', '-c', 'echo "$PPID"; ps -o comm= -p "$PPID"'], { timeoutMs: 5000 })
+    const [pid, comm] = String(r.stdout ?? '').split('\n')
+    const n = Number(pid)
+
+    return Number.isInteger(n) && n > 1 && /claude|node|bun/i.test(comm ?? '') ? n : null
+  } catch {
+    return null
+  }
+}
+
+async function startStatus($: EngineInterface, cwd?: string) {
+  try {
+    const home = await $.env.get('HOME')
+    if (!home) return
+    statusDir = `${home}/.claude/task-panel`
+    const dir = cwd ?? (await $.session.cwd())
+    const now = await $.clock.now()
+    status = {
+      v: 1,
+      session: await $.session.id(),
+      name: dir.replace(/\/+$/, '').split('/').pop() || dir,
+      cwd: dir,
+      iterm: itermSession ?? null,
+      pid: null,
+      turn: 'idle',
+      turnSince: now,
+      lastActivity: now,
+      prompt: null,
+      error: null,
+      updatedAt: now,
+    }
+    askOpen = 0
+    waitingPrompt = null
+    await writeStatus($)
+    const [name, pid] = await Promise.all([sessionName($, dir), claudePid($)])
+    await setStatus($, { name, pid })
+  } catch {}
+}
+
+async function refreshName($: EngineInterface) {
+  try {
+    if (!status) return
+    const name = await sessionName($, status.cwd)
+    if (status && name !== status.name) await setStatus($, { name })
+  } catch {}
+}
+
+const currentPrompt = (): SessionStatus['prompt'] => (askOpen > 0 ? 'question' : waitingPrompt)
+
 async function changeTasks($: EngineInterface, change: (tasks: Task[]) => Task[]) {
   await readTasks($)
   cache = change(cache ?? []).slice(-100)
@@ -249,15 +399,113 @@ export const register: Register = on => {
       void sidebar($, 'open')
     }
     else void $.ui.open({ id: PANE, title: TITLE, columns: 24 })
+    void startStatus($, e.cwd)
 
     return next(e)
   })
 
   on('session.end', async ($, e, next) => {
     // A reload or update unloads the mod for a moment; keep the strip up then.
-    if (mirrorFile && (e as any).reason !== 'unload') await sidebar($, 'close')
+    if ((e as any).reason !== 'unload') {
+      // Written first: the whole end chain shares one short bound.
+      if (status) await setStatus($, { turn: 'idle', prompt: null, ended: true })
+      if (mirrorFile) await sidebar($, 'close')
+    }
 
     return next(e)
+  })
+
+  // ---- live status (see startStatus) ----
+  on('turn.start', async ($, e, next) => {
+    if (e.agentId !== undefined) {
+      void bump($)
+
+      return next(e)
+    }
+    try {
+      // After a /clear the process goes on under a new id, with no session.start.
+      if (status && (await $.session.id()) !== status.session) await startStatus($)
+      if (status) {
+        const now = await $.clock.now()
+        await setStatus($, { turn: 'running', turnSince: now, lastActivity: now, error: null })
+        void refreshName($)
+      }
+    } catch {}
+
+    return next(e)
+  })
+
+  on('turn.complete', async ($, e, next) => {
+    try {
+      if (e.agentId !== undefined) void bump($)
+      else if (status) {
+        const now = await $.clock.now()
+        const error =
+          e.reason === 'error'
+            ? 'The turn ended on an API error.'
+            : e.reason === 'refusal'
+              ? 'The model refused to continue.'
+              : null
+        askOpen = 0
+        await setStatus($, { turn: 'idle', turnSince: now, lastActivity: now, prompt: waitingPrompt, error })
+        void refreshName($)
+      }
+    } catch {}
+
+    return next(e)
+  })
+
+  on('session.state', async ($, e, next) => {
+    try {
+      const w = e.status === 'waiting' ? e.waitingFor : undefined
+      waitingPrompt =
+        w === 'permission prompt' || w === 'sandbox request' ? 'permission' : w === 'input needed' ? 'question' : null
+      if (status) {
+        const change: Partial<SessionStatus> = { prompt: currentPrompt() }
+        // A missed turn end: idle means no turn of the session is under way.
+        if (e.status === 'idle' && status.turn === 'running') {
+          change.turn = 'idle'
+          change.turnSince = await $.clock.now()
+        }
+        if (change.prompt !== status.prompt || change.turn) await setStatus($, change)
+      }
+    } catch {}
+
+    return next(e)
+  })
+
+  on('turn.step', async function* ($, e, next) {
+    void bump($)
+    const stream = next(e)
+    for await (const chunk of stream) {
+      const t = Date.now()
+      if (t - lastChunkBump >= 500) {
+        lastChunkBump = t
+        void bump($)
+      }
+      yield chunk
+    }
+    void bump($)
+
+    return await stream.result
+  })
+
+  on('tool.call', async ($, e: any, next) => {
+    const asks = e.tool === 'AskUserQuestion'
+    void bump($)
+    if (asks) {
+      askOpen++
+      void setStatus($, { prompt: 'question' })
+    }
+    try {
+      return await next(e)
+    } finally {
+      if (asks) {
+        askOpen = Math.max(0, askOpen - 1)
+        void setStatus($, { prompt: currentPrompt() })
+      }
+      void bump($)
+    }
   })
 
   on('command.run', { command: 'tracker' }, async ($, e) => {

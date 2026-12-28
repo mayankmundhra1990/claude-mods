@@ -70,6 +70,44 @@ curl -fsSL https://raw.githubusercontent.com/mayankmundhra1990/claude-mods/main/
   Click to cycle 24h / 48h / 72h / 7d, or type `/tracker hours N`. The setting is **per
   session** (kept in `~/.claude/task-panel/<session-id>.settings.json`, so it survives a resume)
 
+## Live status file (for docks and other watchers)
+
+Every session also keeps `~/.claude/task-panel/<session-id>.status.json` current, so an
+outside app can show which sessions are working, idle or waiting on you. It is written
+atomically (a `.tmp` beside it, then renamed) at session start and on every change;
+bare `lastActivity` bumps are written at most once a second. It never holds task, prompt
+or answer text.
+
+```json
+{ "v": 1,
+  "session": "full session id",
+  "name": "the /rename title, else the iTerm session name, else the cwd's last folder",
+  "cwd": "/path/the/session/runs/in",
+  "iterm": "iTerm session UUID (after the ':' in ITERM_SESSION_ID), or null",
+  "pid": 12345,
+  "turn": "running",
+  "turnSince": 1767000000000,
+  "lastActivity": 1767000000000,
+  "prompt": null,
+  "error": null,
+  "updatedAt": 1767000000000 }
+```
+
+- `turn`: `running` from a main-loop turn's start to its end, else `idle`; `turnSince` is
+  when that state began (ms since the epoch, as are all times).
+- `lastActivity`: the last sign of life: a turn start or end, a model request and its
+  streamed output, a tool call starting or ending (subagents' included).
+- `prompt`: `"permission"` while a permission or sandbox prompt waits on you, `"question"`
+  while an AskUserQuestion dialog (or another input request) waits, else `null`.
+- `error`: a short sentence when the last turn ended on an API error or a refusal, else
+  `null` (an interrupt is not an error).
+- `pid`: the Claude process, or `null` where it could not be found; a watcher can test it
+  to spot a session that died without saying so.
+- `"ended": true` appears when the session ends (exit, `/clear`, logout); a mod reload
+  does not end it. After `/clear` the next turn starts a new file under the new id.
+
+Sessions that were already open start writing it after `/reload-plugins`.
+
 ## Rule for every agent (put in `~/.claude/CLAUDE.md`)
 
 Add an item when the user asks for something; before ending every turn put each item in

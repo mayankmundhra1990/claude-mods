@@ -11,6 +11,23 @@ export type Task = {
   anchor?: string
 }
 
+/** ~/.claude/task-panel/<session>.status.json: a public interface, keep the names. */
+export type SessionStatus = {
+  v: 1
+  session: string
+  name: string
+  cwd: string
+  iterm: string | null
+  pid: number | null
+  turn: 'running' | 'idle'
+  turnSince: number
+  lastActivity: number
+  prompt: null | 'permission' | 'question'
+  error: null | string
+  updatedAt: number
+  ended?: true
+}
+
 declare module 'claude-code' {
   interface PluginState {
     'task-panel': {
