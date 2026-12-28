@@ -205,6 +205,39 @@ st = json.load(open(tasks_file[:-5] + ".settings.json")) if os.path.exists(tasks
 check("⏱ click cycles 48h → 72h", st.get("doneHours") == 72, st)
 still_ok("hours")
 
+# Snooze: the z beside the row's ✓ hides the task until the snooze ends (row 0 is always y=2)
+with open(tasks_file[:-5] + ".settings.json", "w") as f:
+    json.dump({"doneHours": 72, "snoozeHours": 2.5 / 3600}, f)  # 2.5 s, so expiry can be watched
+pump(0.8)
+fresh(); click(W - 4, 2); pump(0.8)
+hid = side(".hidden.json") or []
+sn = [h for h in hid if h.get("id") == "a:long" and h.get("until")]
+check("z snoozes the task", sn and sn[-1].get("state") == "red" and sn[-1]["until"] > sn[-1]["at"], hid)
+check("snoozed task leaves the list", b"Extraordinaril" not in screen and b"noozed" in screen, screen[-600:])
+check("snooze did not jump or rename", not os.path.exists(tasks_file[:-5] + ".names.json") or "a:long" not in (side(".names.json") or {}))
+still_ok("snooze")
+fresh(); pump(3.0)
+check("snooze ends: task back", b"Extraordinaril" in screen)
+check("ended snooze is pruned", not any(h.get("until") for h in (side(".hidden.json") or [])), side(".hidden.json"))
+still_ok("snooze expiry")
+with open(tasks_file[:-5] + ".settings.json", "w") as f:
+    json.dump({"doneHours": 72}, f)  # back to the 24 h default
+pump(0.8)
+fresh(); click(W - 4, 2); pump(0.8)
+sn = [h for h in (side(".hidden.json") or []) if h.get("until")]
+check("default snooze is 24 h", sn and abs(sn[-1]["until"] - sn[-1]["at"] - 24 * 3600 * 1000) < 1000, sn)
+fresh(); click(W - 4 - len("↶ undo"), 0); pump(0.8)
+check("undo wakes a snoozed task", not (side(".hidden.json") or []) and b"Extraordinaril" in screen, side(".hidden.json"))
+still_ok("snooze undo")
+# The agent moving a snoozed task to another state brings it back early
+fresh(); click(W - 4, 2); pump(0.8)
+t2 = json.load(open(tasks_file)); t2[0]["state"] = "blue"; t2[0]["updatedAt"] = int(time.time() * 1000)
+with open(tasks_file, "w") as f:
+    json.dump(t2, f)
+fresh(); pump(1.2)
+check("state change wakes a snoozed task", b"Extraordinaril" in screen)
+still_ok("snooze wake on change")
+
 # Resize, then quit the way sidebar.sh close does (F10)
 fcntl.ioctl(fd, termios.TIOCSWINSZ, struct.pack("HHHH", H, 18, 0, 0)); os.kill(pid, signal.SIGWINCH); pump(0.6)
 still_ok("narrow resize")

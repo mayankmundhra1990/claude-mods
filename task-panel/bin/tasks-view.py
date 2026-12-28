@@ -5,7 +5,8 @@ Reads the JSON list the task-panel mod writes for that session and redraws
 whenever it changes. Click a row (or move with the arrows / j k and press
 Enter) to expand its details; a click also scrolls the Claude pane back to where
 that task was last updated, and a double-click renames it. The ✓ at the right edge hides a task (it comes
-back if its agent reopens it); the ✓ at the right of the counts line clears
+back if its agent reopens it); the z beside it snoozes a task for 24 hours (it comes back when the snooze
+ends, or sooner if its agent moves it to another state); the ✓ at the right of the counts line clears
 every done task; ↶ undo brings back the last thing hidden. After a click the
 keyboard goes back to the Claude pane, so typing never lands here.
 """
@@ -22,6 +23,7 @@ from datetime import datetime
 ORDER = {"red": 0, "yellow": 1, "blue": 2, "green": 3}
 LABEL = {"red": "waiting on you", "yellow": "waiting on agent", "blue": "in progress", "green": "done"}
 DEFAULT_DONE_HOURS = 48
+DEFAULT_SNOOZE_HOURS = 24
 HOUR_STEPS = [24, 48, 72, 168]
 
 
@@ -34,9 +36,11 @@ def load_settings(path):
         with open(settings_path(path)) as f:
             data = json.load(f)
         hours = data.get("doneHours", DEFAULT_DONE_HOURS)
-        return {"doneHours": hours if isinstance(hours, (int, float)) and hours > 0 else DEFAULT_DONE_HOURS}
+        snooze = data.get("snoozeHours", DEFAULT_SNOOZE_HOURS)
+        return {"doneHours": hours if isinstance(hours, (int, float)) and hours > 0 else DEFAULT_DONE_HOURS,
+                "snoozeHours": snooze if isinstance(snooze, (int, float)) and snooze > 0 else DEFAULT_SNOOZE_HOURS}
     except (OSError, ValueError, AttributeError):
-        return {"doneHours": DEFAULT_DONE_HOURS}
+        return {"doneHours": DEFAULT_DONE_HOURS, "snoozeHours": DEFAULT_SNOOZE_HOURS}
 
 
 def save_settings(path, settings):
@@ -243,14 +247,27 @@ def main(scr, path):
             settings_mtime, settings, mtime = sm, load_settings(path), None  # reload list with new expiry
         if m != mtime or time.time() - loaded_at > 60:
             mtime, all_tasks, loaded_at = m, load(path, settings["doneHours"]), time.time()
-        hidden_at = {}
-        for hd in hidden:  # one task, or a group cleared together (undone together)
+        now_ms = int(time.time() * 1000)
+        live = [hd for hd in hidden if not hd.get("until") or hd["until"] > now_ms]
+        if len(live) != len(hidden):  # a snooze ran out: the task is back, and undo skips it
+            hidden = live
+            save_hidden(path, hidden)
+        hidden_at, snoozed = {}, {}
+        for hd in hidden:  # one task, or a group cleared together (undone together); later wins
             for i_ in hd.get("ids") or [hd.get("id")]:
-                hidden_at[i_] = hd.get("at", 0)
+                if hd.get("until"):
+                    snoozed[i_] = hd
+                    hidden_at.pop(i_, None)
+                else:
+                    hidden_at[i_] = hd.get("at", 0)
+                    snoozed.pop(i_, None)
         # A hidden task comes back if its agent reopens it (any state but done) after the hide.
+        # A snoozed one comes back when the snooze ends, or if its agent moves it to another state.
         tasks = [t for t in all_tasks
-                 if t.get("id") not in hidden_at
-                 or (t.get("state") != "green" and t.get("updatedAt", 0) > hidden_at[t.get("id")])]
+                 if (t.get("id") not in hidden_at
+                     or (t.get("state") != "green" and t.get("updatedAt", 0) > hidden_at[t.get("id")]))
+                 and (t.get("id") not in snoozed or t.get("state") != snoozed[t.get("id")].get("state"))]
+        n_snoozed = sum(1 for t in all_tasks if t.get("id") in snoozed and t not in tasks)
         sel = min(sel, max(0, len(tasks) - 1))
         if pending and time.time() - pending[1] >= 0.35:  # a single click: expand and jump
             tid_ = pending[0]
@@ -282,6 +299,10 @@ def main(scr, path):
         undo_drawn = bool(hidden) and undo_x > x
         if undo_drawn:
             scr.addnstr(y, undo_x, undo_label, len(undo_label), curses.A_BOLD | (curses.A_REVERSE if hover == ("undo",) else 0))
+        zcount_x = None  # how many are snoozed, only where it fits beside undo
+        if n_snoozed and x + len(f"z{n_snoozed}") < (undo_x if undo_drawn else w - 3):
+            zcount_x = x
+            scr.addnstr(y, x, f"z{n_snoozed}", 3, curses.A_DIM | (curses.A_REVERSE if hover == ("zcount",) else 0))
         y += 1
         hours = settings["doneHours"]
         hours_label = f"⏱ {int(hours)}h" if hours < 168 or hours % 24 else f"⏱ {int(hours // 24)}d"
@@ -290,7 +311,14 @@ def main(scr, path):
             ("export",): "⤓ download done tasks",
             ("hours",): f"done clears after {int(hours)}h",
             ("row",): "click jumps, 2× renames",
+            ("zcount",): f"{n_snoozed} snoozed",
         }
+        snooze_h = settings.get("snoozeHours", DEFAULT_SNOOZE_HOURS)
+        if hover and hover[0] == "snooze":
+            hints[hover] = f"z snoozes {int(snooze_h)}h"
+        if hover and hover[0] == "tick":
+            hints[hover] = "✓ hides it"
+
         if editing:
             hint_text = "⏎ save · esc cancel"
         if editing:
@@ -323,10 +351,12 @@ def main(scr, path):
                 rowmap[y] = i
                 y += 1
                 continue
-            full, room = t.get("name", ""), max(2, w - 7)
+            full, room = t.get("name", ""), max(2, w - 9)
             name = full if len(full) <= room else full[: room - 1] + "…"
             scr.addnstr(y, 2, name, w - 3, attr | (curses.A_BOLD if st == "red" else 0))
-            scr.addnstr(y, min(w - 4, 3 + len(name)), "▾" if is_open else "▸", 1, curses.A_DIM)
+            scr.addnstr(y, min(w - 6, 3 + len(name)), "▾" if is_open else "▸", 1, curses.A_DIM)
+            z_attr = curses.color_pair(2) | curses.A_BOLD | curses.A_REVERSE if hover == ("snooze", y) else curses.A_DIM
+            scr.addnstr(y, w - 4, "z", 1, z_attr)
             tick_attr = curses.color_pair(4) | curses.A_BOLD | curses.A_REVERSE if hover == ("tick", y) else curses.A_DIM
             scr.addnstr(y, w - 2, "✓", 1, tick_attr)
             rowmap[y] = i
@@ -402,20 +432,23 @@ def main(scr, path):
             on_clear = my == 0 and mx >= w - 3 and any(t.get("state") == "green" for t in tasks)
             on_undo = my == 0 and undo_drawn and not on_clear and w - 4 - len("↶ undo") <= mx < w - 3
             on_tick = my in rowmap and mx >= w - 3 and my not in detail_rows
+            on_snooze = my in rowmap and w - 5 <= mx < w - 3 and my not in detail_rows and tasks[rowmap[my]].get("id") != editing
             on_export = my == footer_y and mx < len("⤓ export")
             on_hours = my == footer_y and mx >= hours_x
             new_hover = (("clear",) if on_clear else ("undo",) if on_undo else ("tick", my) if on_tick
+                         else ("snooze", my) if on_snooze
+                         else ("zcount",) if my == 0 and zcount_x is not None and zcount_x <= mx < zcount_x + 3
                          else ("export",) if on_export else ("hours",) if on_hours
                          else ("row",) if my in rowmap and my not in detail_rows else None)
             double = bstate & (curses.BUTTON1_DOUBLE_CLICKED | curses.BUTTON1_TRIPLE_CLICKED)
-            if double and my in rowmap and not on_tick:  # curses paired the clicks itself
+            if double and my in rowmap and not on_tick and not on_snooze:  # curses paired the clicks itself
                 pending, editing, buf = None, tasks[rowmap[my]].get("id"), tasks[rowmap[my]].get("name", "")
                 continue
             clicked = bstate & (curses.BUTTON1_CLICKED | curses.BUTTON1_PRESSED)
             if not clicked:
                 hover = new_hover
                 continue
-            on_row = my in rowmap and not on_tick
+            on_row = my in rowmap and not on_tick and not on_snooze
             if editing:
                 if on_row and tasks[rowmap[my]].get("id") == editing:
                     continue  # clicks inside the field keep editing
@@ -441,6 +474,16 @@ def main(scr, path):
             if on_undo:
                 hidden.pop()
                 save_hidden(path, hidden)
+                continue
+            if on_snooze:
+                t = tasks[rowmap[my]]
+                at = int(time.time() * 1000)
+                hours_ = settings.get("snoozeHours", DEFAULT_SNOOZE_HOURS)
+                hidden.append({"id": t.get("id"), "name": t.get("name"), "at": at,
+                               "until": at + int(hours_ * 3600 * 1000), "state": t.get("state")})
+                save_hidden(path, hidden)
+                flash, flash_until = f"snoozed {int(hours_)}h · ↶ undo", time.time() + 3
+                hover = None
                 continue
             if on_tick:
                 t = tasks[rowmap[my]]

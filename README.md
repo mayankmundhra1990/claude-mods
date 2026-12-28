@@ -11,7 +11,7 @@ terminal, so you can see at a glance what every agent is doing:
 | 🟢 | `done` | finished (clears after 48 h by default; per-session setting) |
 
 Sorted red → yellow → blue → green. Click a task to expand its details; the **✓** on the
-right edge hides a task for good, and **↶ undo** at the top brings it back.
+right edge hides a task for good, the **z** beside it snoozes it for 24 hours, and **↶ undo** at the top brings either back.
 
 ## How it works
 
@@ -60,7 +60,9 @@ curl -fsSL https://raw.githubusercontent.com/mayankmundhra1990/claude-mods/main/
   scrolls, since Claude Code only scrolls on the person's own input). **Double-click** a
   task to rename it (⏎ saves, esc cancels, an empty name restores the original; the agent
   keeps using the original name). Names too long for the strip end in "…". The ✓ at a task's right edge hides it (it
-  comes back if its agent reopens it); the ✓ at the right of the counts line clears every
+  comes back if its agent reopens it). The z beside it snoozes the task for 24 hours: it comes back
+  when the snooze ends, or sooner if its agent moves it to another state (`snoozeHours` in
+  `<session>.settings.json` changes the length). The ✓ at the right of the counts line clears every
   done task; ↶ undo brings back the last thing hidden. After any click the keyboard
   returns to the Claude pane, so typing never lands in the strip.
 - A 2×2 legend at the bottom: ● for you · ● pending · ● underway · ● done
