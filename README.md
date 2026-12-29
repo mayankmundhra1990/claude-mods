@@ -13,6 +13,10 @@ terminal, so you can see at a glance what every agent is doing:
 Sorted red → yellow → blue → green. Click a task to expand its details; the **✓** on the
 right edge hides a task for good, the **z** beside it snoozes it for 24 hours, and **↶ undo** at the top brings either back.
 
+## Also here: Agent Dock (macOS)
+
+[`agent-dock/`](agent-dock) is a floating dock that shows one capsule per running session, in each chat's own colour, over every app and Space. Click a capsule and that session's terminal and task list float in beside it. It reads this mod's files. See [agent-dock/README.md](agent-dock/README.md).
+
 ## How it works
 
 - `task-panel/hooks/register.tsx` is a Claude Code **mod** (function hooks). It gives the

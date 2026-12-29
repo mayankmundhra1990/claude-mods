@@ -1,0 +1,2 @@
+[{"id":"a:approve","name":"Approve","state":"red","detail":"say yes","source":"agent","updatedAt":"@NOW-180000"},
+ {"id":"a:old","name":"Old","state":"green","detail":"","source":"agent","updatedAt":"@NOW-9000000"}]

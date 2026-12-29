@@ -1,0 +1,3 @@
+[{"id":"a:gone","name":"Gone","state":"red","detail":"","source":"agent","updatedAt":"@NOW-7200000"},
+ {"id":"a:back","name":"Back","state":"yellow","detail":"","source":"agent","updatedAt":"@NOW-60000"},
+ {"id":"a:grp","name":"Group member","state":"red","detail":"","source":"agent","updatedAt":"@NOW-7200000"}]
