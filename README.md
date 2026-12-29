@@ -11,7 +11,7 @@ terminal, so you can see at a glance what every agent is doing:
 | 🟢 | `done` | finished (clears after 48 h by default; per-session setting) |
 
 Sorted red → yellow → blue → green. Click a task to expand its details; the **✓** on the
-right edge hides a task for good, the **z** beside it snoozes it for 24 hours, and **↶ undo** at the top brings either back.
+right edge hides a task for good, the **z** beside it snoozes it for 24 hours, **z snooze N red** under the title snoozes every red task at once, and **↶ undo** at the top brings either back.
 
 ## Also here: Agent Dock (macOS)
 

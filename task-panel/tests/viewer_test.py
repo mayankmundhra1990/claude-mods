@@ -238,6 +238,28 @@ fresh(); pump(1.2)
 check("state change wakes a snoozed task", b"Extraordinaril" in screen)
 still_ok("snooze wake on change")
 
+# Snooze all red: "z snooze N red" under the title (task a:long was moved to blue above, so add reds)
+t3 = json.load(open(tasks_file))
+t3 += [{"id": "a:r1", "name": "Red one", "state": "red", "detail": "", "source": "agent", "updatedAt": NOW},
+       {"id": "a:r2", "name": "Red two", "state": "red", "detail": "", "source": "agent", "updatedAt": NOW}]
+with open(tasks_file, "w") as f:
+    json.dump(t3, f)
+def move(x, y):  # pointer motion with no button, so hover moves off whatever it was on
+    if SGR:
+        os.write(fd, f"\x1b[<35;{x + 1};{y + 1}M".encode())
+    else:
+        os.write(fd, b"\x1b[M" + bytes([67, 33 + x, 33 + y]))
+move(10, H - 5)
+fresh(); pump(1.2)
+check("snooze-all offered for the reds", b"snooze 2 red" in screen, screen[-400:])
+fresh(); click(2, 1); pump(0.8)
+grp = [h for h in (side(".hidden.json") or []) if h.get("until") and set(h.get("ids") or []) == {"a:r1", "a:r2"}]
+check("snooze-all snoozes every red task together", grp and grp[-1].get("state") == "red", side(".hidden.json"))
+check("snooze-all: reds leave the list", b"Red one" not in screen and b"Red two" not in screen)
+still_ok("snooze all")
+fresh(); pump(4.0)
+check("no reds left: snooze-all not offered", b"snooze 2 red" not in screen)
+
 # Resize, then quit the way sidebar.sh close does (F10)
 fcntl.ioctl(fd, termios.TIOCSWINSZ, struct.pack("HHHH", H, 18, 0, 0)); os.kill(pid, signal.SIGWINCH); pump(0.6)
 still_ok("narrow resize")

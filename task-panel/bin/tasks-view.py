@@ -6,7 +6,8 @@ whenever it changes. Click a row (or move with the arrows / j k and press
 Enter) to expand its details; a click also scrolls the Claude pane back to where
 that task was last updated, and a double-click renames it. The ✓ at the right edge hides a task (it comes
 back if its agent reopens it); the z beside it snoozes a task for 24 hours (it comes back when the snooze
-ends, or sooner if its agent moves it to another state); the ✓ at the right of the counts line clears
+ends, or sooner if its agent moves it to another state), and "z snooze N red" under the title snoozes every
+red task at once; the ✓ at the right of the counts line clears
 every done task; ↶ undo brings back the last thing hidden. After a click the
 keyboard goes back to the Claude pane, so typing never lands here.
 """
@@ -319,6 +320,10 @@ def main(scr, path):
         if hover and hover[0] == "tick":
             hints[hover] = "✓ hides it"
 
+        red_ids = [t.get("id") for t in tasks if t.get("state") == "red"]
+        zall_label = ""
+        if red_ids and not editing and time.time() >= flash_until and hover not in hints:
+            zall_label = f"z snooze {len(red_ids)} red" if w - 1 >= len(f"z snooze {len(red_ids)} red") + 1 else "z all"
         if editing:
             hint_text = "⏎ save · esc cancel"
         if editing:
@@ -330,6 +335,8 @@ def main(scr, path):
             scr.addnstr(y, max(0, w - 1 - len(hint)), hint, w - 1, curses.color_pair(4))
         else:
             scr.addnstr(y, 0, "─" * (w - 1), w - 1, curses.A_DIM)
+            if zall_label:
+                scr.addnstr(y, 0, zall_label, w - 1, curses.color_pair(2) | (curses.A_REVERSE | curses.A_BOLD if hover == ("zall",) else 0))
         y += 1
         legend = h >= 10
         footer_y = h - 3 if legend else h - 1
@@ -433,11 +440,13 @@ def main(scr, path):
             on_undo = my == 0 and undo_drawn and not on_clear and w - 4 - len("↶ undo") <= mx < w - 3
             on_tick = my in rowmap and mx >= w - 3 and my not in detail_rows
             on_snooze = my in rowmap and w - 5 <= mx < w - 3 and my not in detail_rows and tasks[rowmap[my]].get("id") != editing
+            on_zall = my == 1 and bool(zall_label) and mx < len(zall_label)
             on_export = my == footer_y and mx < len("⤓ export")
             on_hours = my == footer_y and mx >= hours_x
             new_hover = (("clear",) if on_clear else ("undo",) if on_undo else ("tick", my) if on_tick
                          else ("snooze", my) if on_snooze
                          else ("zcount",) if my == 0 and zcount_x is not None and zcount_x <= mx < zcount_x + 3
+                         else ("zall",) if on_zall
                          else ("export",) if on_export else ("hours",) if on_hours
                          else ("row",) if my in rowmap and my not in detail_rows else None)
             double = bstate & (curses.BUTTON1_DOUBLE_CLICKED | curses.BUTTON1_TRIPLE_CLICKED)
@@ -474,6 +483,16 @@ def main(scr, path):
             if on_undo:
                 hidden.pop()
                 save_hidden(path, hidden)
+                continue
+            if on_zall:
+                reds = [t.get("id") for t in tasks if t.get("state") == "red"]
+                at = int(time.time() * 1000)
+                hours_ = settings.get("snoozeHours", DEFAULT_SNOOZE_HOURS)
+                hidden.append({"ids": reds, "name": f"{len(reds)} red", "at": at,
+                               "until": at + int(hours_ * 3600 * 1000), "state": "red"})
+                save_hidden(path, hidden)
+                flash, flash_until = f"snoozed {len(reds)} · ↶ undo", time.time() + 3
+                hover = None
                 continue
             if on_snooze:
                 t = tasks[rowmap[my]]
